@@ -17,9 +17,9 @@ G923 (motor)     ← Moonlight (TV) ← rede ← Sunshine (PC) ← força do jog
 
 ## Desktop virtual
 
-O plano é criar um driver próprio de desktop virtual, para o jogo rodar isolado do trabalho no mesmo PC. O jogo fica com tela, som, mouse, teclado e controles só dele, sem disputar com os do Windows em uso.
+O jogo roda isolado do trabalho no mesmo PC, com tela, som, mouse, teclado e controles só dele, sem disputar com os do Windows em uso. Não é desktop remoto.
 
-Não é desktop remoto. O desenho ainda precisa ser estudado: um driver de tela sozinho não separa mouse, teclado e som.
+O caminho preferido é reutilizar o que já existe e só criar um driver próprio para o que faltar. Um driver de tela sozinho não separa mouse, teclado e som.
 
 ## Situação
 
@@ -30,5 +30,16 @@ No começo. A primeira etapa é compilar o Moonlight sem mudanças e instalar ao
 - [moonlight-tv](https://github.com/mariotaku/moonlight-tv)
 - [Sunshine](https://github.com/LizardByte/Sunshine)
 - [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c)
+
+## Para reutilizar ou estudar
+
+Nada disto foi testado aqui ainda.
+
+| Projeto | O que interessa | Licença |
+|---|---|---|
+| [MoonlightWeb](https://github.com/stdll00/moonlight-web) | Leva o G923 ao jogo no Windows com força, por um driver virtual próprio. O cliente é o navegador do computador, não a TV LG | GPL v3 |
+| [MultiSeat](https://github.com/vibesoftwarecoder/MultiSeat) | Uma sessão do Windows por pessoa, com som e transmissão separados. Há um [problema aberto](https://github.com/vibesoftwarecoder/MultiSeat/issues/15) com a tela virtual por sessão | MIT |
+| [Apollo](https://github.com/ClassicOldSong/Apollo) | Variação do Sunshine com tela virtual (SudoVDA) | GPL v3 |
+| [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | Tela virtual assinada, configurada pelo VDD Control | MIT |
 
 Projeto de uso pessoal, sem ligação com esses projetos nem com a Logitech.
