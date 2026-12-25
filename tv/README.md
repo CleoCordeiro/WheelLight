@@ -22,4 +22,6 @@ O pacote sai em `tv/build/dist/`. Precisa de Linux x86_64; o Ubuntu no WSL serve
 
 `0002-lista-de-controles.patch` usa uma versão fixa da lista de controles e para a compilação se ela vier vazia.
 
+`0003-leitura-do-volante.patch` lê o G923 (`046d:c26e`) direto do `hidraw` durante a transmissão e mostra volante, pedais e botões no registro do app. O aparelho é aberto só para leitura, então nada disso liga o motor. O app também deixa de tratar o G923 como controle comum, para a vibração do jogo não chegar ao motor.
+
 O ícone e a tela de abertura vêm de `icones/`, feitos por `icones/gerar.py`, para não confundir com o original.
