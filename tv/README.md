@@ -24,4 +24,6 @@ O pacote sai em `tv/build/dist/`. Precisa de Linux x86_64; o Ubuntu no WSL serve
 
 `0003-leitura-do-volante.patch` lê o G923 (`046d:c26e`) direto do `hidraw` durante a transmissão e mostra volante, pedais e botões no registro do app. O aparelho é aberto só para leitura, então nada disso liga o motor. O app também deixa de tratar o G923 como controle comum, para a vibração do jogo não chegar ao motor.
 
+`0004-abrir-no-ultimo-pc.patch` faz o app abrir já transmitindo o último app do último PC. A opção "Abrir direto no último PC" fica nas configurações do computador e vem ligada.
+
 O ícone e a tela de abertura vêm de `icones/`, feitos por `icones/gerar.py`, para não confundir com o original.
