@@ -1,0 +1,20 @@
+diff --git a/scripts/webos/gen_gamecontrollerdb.sh b/scripts/webos/gen_gamecontrollerdb.sh
+index 5a58f049..1de3e717 100755
+--- a/scripts/webos/gen_gamecontrollerdb.sh
++++ b/scripts/webos/gen_gamecontrollerdb.sh
+@@ -1,7 +1,12 @@
+ #!/bin/sh
++# GAMECONTROLLERDB: caminho do gamecontrollerdb.txt já baixado (ver tv/compilar.sh).
++set -e
++
++if ! grep -q 'platform:Linux,$' "${GAMECONTROLLERDB:?defina GAMECONTROLLERDB}"; then
++  echo "Lista de controles vazia ou inválida: $GAMECONTROLLERDB" >&2
++  exit 1
++fi
+ 
+ echo "# Generated from https://github.com/gabomdq/SDL_GameControllerDB"
+-echo "# Generated at $(date)"
+ echo
+-curl -sL 'https://github.com/gabomdq/SDL_GameControllerDB/raw/master/gamecontrollerdb.txt' |
+-  sed -n 's/^\(.*\),platform:Linux,$/\1,platform:webOS,/p'
++sed -n 's/^\(.*\),platform:Linux,$/\1,platform:webOS,/p' "$GAMECONTROLLERDB"

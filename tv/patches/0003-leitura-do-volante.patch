@@ -1,0 +1,698 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c7461b71..69c369ac 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -80,6 +80,7 @@ set(FEATURE_I18N_LANGUAGE_SETTINGS OFF)
+ set(FEATURE_SURROUND_SOUND ON)
+ set(FEATURE_CHECK_MODULE_OS_VERSION OFF)
+ set(FEATURE_INPUT_EVMOUSE OFF)
++set(FEATURE_INPUT_WHEEL OFF)
+ # webOS routes controller touchpads into the touchscreen pipeline, where the
+ # compositor consumes edge swipes as navigation gestures. Off elsewhere until
+ # another platform is known to need it.
+@@ -286,6 +287,7 @@ if (TARGET_WEBOS)
+     set(FEATURE_INPUT_LIBCEC OFF)
+     set(FEATURE_WINDOW_FULLSCREEN_DESKTOP OFF)
+     set(FEATURE_INPUT_EVMOUSE ON)
++    set(FEATURE_INPUT_WHEEL ON)
+ 
+     target_compile_definitions(moonlight-lib PUBLIC TARGET_WEBOS OS_LINUX _GNU_SOURCE APPID="${WEBOS_APPINFO_ID}")
+     target_compile_definitions(moonlight-lib PUBLIC GAMECONTROLLERDB_PLATFORM="webOS" GAMECONTROLLERDB_PLATFORM_USE="Linux")
+diff --git a/src/app/config.h.in b/src/app/config.h.in
+index 59616759..e61083fd 100644
+--- a/src/app/config.h.in
++++ b/src/app/config.h.in
+@@ -5,6 +5,7 @@
+ #cmakedefine01 FEATURE_SURROUND_SOUND
+ #cmakedefine01 FEATURE_CHECK_MODULE_OS_VERSION
+ #cmakedefine01 FEATURE_INPUT_EVMOUSE
++#cmakedefine01 FEATURE_INPUT_WHEEL
+ #cmakedefine01 FEATURE_GAMEPAD_TOUCHPAD_GRAB
+ #cmakedefine01 FEATURE_INPUT_LIBCEC
+ #cmakedefine01 FEATURE_WINDOW_FULLSCREEN_DESKTOP
+diff --git a/src/app/input/input_gamepad.c b/src/app/input/input_gamepad.c
+index 2195e4cd..193cfd8d 100644
+--- a/src/app/input/input_gamepad.c
++++ b/src/app/input/input_gamepad.c
+@@ -10,6 +10,9 @@
+ #if FEATURE_GAMEPAD_TOUCHPAD_GRAB
+ #include "gamepad_touchpad.h"
+ #endif
++#if FEATURE_INPUT_WHEEL
++#include "stream/input/session_wheel.h"
++#endif
+ 
+ static int new_gamepad_state_index(app_input_t *input, SDL_GameController *controller);
+ 
+@@ -22,6 +25,14 @@ bool app_input_init_gamepad(app_input_t *input, int device_index) {
+     char guidstr[33];
+     SDL_JoystickGetGUIDString(guid, guidstr, 33);
+     const char *name = SDL_JoystickNameForIndex(device_index);
++#if FEATURE_INPUT_WHEEL
++    // O volante tem leitura própria. Como controle comum, a vibração do jogo poderia chegar ao motor.
++    if (SDL_JoystickGetDeviceVendor(device_index) == WHEEL_USB_VENDOR &&
++        SDL_JoystickGetDeviceProduct(device_index) == WHEEL_USB_PRODUCT) {
++        commons_log_info("Input", "Ignoring wheel %s as game controller. GUID: %s", name, guidstr);
++        return false;
++    }
++#endif
+     if (SDL_IsGameController(device_index)) {
+         SDL_GameController *controller = SDL_GameControllerOpen(device_index);
+         if (!controller) {
+diff --git a/src/app/stream/input/CMakeLists.txt b/src/app/stream/input/CMakeLists.txt
+index 6f5bfcb8..1806eadb 100644
+--- a/src/app/stream/input/CMakeLists.txt
++++ b/src/app/stream/input/CMakeLists.txt
+@@ -4,7 +4,11 @@ target_sources(moonlight-lib PRIVATE
+         session_gamepad.c
+         session_mouse.c
+         session_touch.c
+-        session_virt_mouse.c)
++        session_virt_mouse.c
++        wheel_hid.c)
+ if (FEATURE_INPUT_EVMOUSE)
+     target_sources(moonlight-lib PRIVATE session_evmouse.c)
++endif ()
++if (FEATURE_INPUT_WHEEL)
++    target_sources(moonlight-lib PRIVATE session_wheel.c)
+ endif ()
+\ No newline at end of file
+diff --git a/src/app/stream/input/session_input.c b/src/app/stream/input/session_input.c
+index 17e4ce7b..7e0f49e7 100644
+--- a/src/app/stream/input/session_input.c
++++ b/src/app/stream/input/session_input.c
+@@ -49,10 +49,20 @@ void session_input_init(stream_input_t *input, session_t *session, app_input_t *
+         session_evmouse_init(&input->evmouse, session);
+     }
+ #endif
++#if FEATURE_INPUT_WHEEL
++    if (!config->view_only) {
++        session_wheel_init(&input->wheel);
++    }
++#endif
+ }
+ 
+ void session_input_deinit(stream_input_t *input) {
+     stream_input_touchpad_mouse_deinit(input);
++#if FEATURE_INPUT_WHEEL
++    if (!input->session->config.view_only) {
++        session_wheel_deinit(&input->wheel);
++    }
++#endif
+ #if FEATURE_INPUT_EVMOUSE
+     const session_config_t *config = &input->session->config;
+     if (!config->view_only && config->hardware_mouse) {
+diff --git a/src/app/stream/input/session_input.h b/src/app/stream/input/session_input.h
+index 976ebded..0833a70b 100644
+--- a/src/app/stream/input/session_input.h
++++ b/src/app/stream/input/session_input.h
+@@ -14,6 +14,12 @@
+ 
+ #endif
+ 
++#if FEATURE_INPUT_WHEEL
++
++#include "session_wheel.h"
++
++#endif
++
+ typedef struct app_input_t app_input_t;
+ typedef struct session_config_t session_config_t;
+ typedef struct session_t session_t;
+@@ -46,6 +52,9 @@ typedef struct stream_input_t {
+ #if FEATURE_INPUT_EVMOUSE
+     session_evmouse_t evmouse;
+ #endif
++#if FEATURE_INPUT_WHEEL
++    session_wheel_t wheel;
++#endif
+ } stream_input_t;
+ 
+ void session_input_init(stream_input_t *input, session_t *session, app_input_t *app_input,
+diff --git a/src/app/stream/input/session_wheel.c b/src/app/stream/input/session_wheel.c
+new file mode 100644
+index 00000000..2aabc005
+--- /dev/null
++++ b/src/app/stream/input/session_wheel.c
+@@ -0,0 +1,205 @@
++#include "session_wheel.h"
++#include "wheel_hid.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++#include <linux/hidraw.h>
++
++#include <SDL_timer.h>
++
++#include "logging.h"
++
++#define HIDRAW_COUNT 32
++#define POLL_MS 200
++#define RESCAN_MS 2000
++/* Um relatório chega a cada poucos milissegundos; o registro mostra no máximo quatro por segundo. */
++#define LOG_INTERVAL_MS 250
++
++#define USAGE_JOYSTICK WHEEL_HID_USAGE(0x01, 0x04)
++#define USAGE_GAMEPAD WHEEL_HID_USAGE(0x01, 0x05)
++#define PAGE_BUTTON 0x09
++
++typedef struct wheel_values_t {
++    int32_t values[WHEEL_HID_MAX_FIELDS];
++    bool valid[WHEEL_HID_MAX_FIELDS];
++} wheel_values_t;
++
++static int wheel_worker(session_wheel_t *wheel);
++
++static int wheel_open(wheel_hid_layout_t *layout, bool verbose);
++
++static bool is_button(const wheel_hid_field_t *field);
++
++static void wheel_listen(session_wheel_t *wheel, int fd, const wheel_hid_layout_t *layout);
++
++static void log_buttons(const wheel_hid_layout_t *layout, const wheel_values_t *before, const wheel_values_t *now);
++
++static bool log_axes(const wheel_hid_layout_t *layout, const wheel_values_t *before, const wheel_values_t *now);
++
++void session_wheel_init(session_wheel_t *wheel) {
++    SDL_AtomicSet(&wheel->stop, 0);
++    wheel->thread = SDL_CreateThread((SDL_ThreadFunction) wheel_worker, "sesswheel", wheel);
++}
++
++void session_wheel_deinit(session_wheel_t *wheel) {
++    SDL_AtomicSet(&wheel->stop, 1);
++    if (wheel->thread != NULL) {
++        SDL_WaitThread(wheel->thread, NULL);
++        wheel->thread = NULL;
++    }
++}
++
++static int wheel_worker(session_wheel_t *wheel) {
++    wheel_hid_layout_t layout;
++    bool verbose = true;
++    while (!SDL_AtomicGet(&wheel->stop)) {
++        int fd = wheel_open(&layout, verbose);
++        if (fd >= 0) {
++            wheel_listen(wheel, fd, &layout);
++            close(fd);
++            commons_log_info("Wheel", "Wheel closed");
++            verbose = true;
++        } else if (verbose) {
++            commons_log_info("Wheel", "No wheel found, will keep looking");
++            verbose = false;
++        }
++        for (int waited = 0; waited < RESCAN_MS && !SDL_AtomicGet(&wheel->stop); waited += POLL_MS) {
++            SDL_Delay(POLL_MS);
++        }
++    }
++    return 0;
++}
++
++/* O número do hidraw muda a cada ligação, por isso procura pela identificação USB. */
++static int wheel_open(wheel_hid_layout_t *layout, bool verbose) {
++    for (int i = 0; i < HIDRAW_COUNT; i++) {
++        char path[32];
++        snprintf(path, sizeof(path), "/dev/hidraw%d", i);
++        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++        if (fd < 0) {
++            if (verbose && errno != ENOENT && errno != ENODEV && errno != ENXIO) {
++                commons_log_warn("Wheel", "Can't open %s: %s", path, strerror(errno));
++            }
++            continue;
++        }
++        struct hidraw_devinfo info;
++        struct hidraw_report_descriptor desc = {0};
++        int desc_size = 0;
++        if (ioctl(fd, HIDIOCGRAWINFO, &info) < 0 || (uint16_t) info.vendor != WHEEL_USB_VENDOR ||
++            (uint16_t) info.product != WHEEL_USB_PRODUCT) {
++            close(fd);
++            continue;
++        }
++        if (ioctl(fd, HIDIOCGRDESCSIZE, &desc_size) < 0 || desc_size <= 0 || desc_size > HID_MAX_DESCRIPTOR_SIZE) {
++            commons_log_warn("Wheel", "%s: can't read descriptor size", path);
++            close(fd);
++            continue;
++        }
++        desc.size = (uint32_t) desc_size;
++        if (ioctl(fd, HIDIOCGRDESC, &desc) < 0) {
++            commons_log_warn("Wheel", "%s: can't read descriptor: %s", path, strerror(errno));
++            close(fd);
++            continue;
++        }
++        // O volante aparece em duas interfaces; a outra é a de configuração e força
++        if (!wheel_hid_parse(layout, desc.value, desc.size) ||
++            (layout->application != USAGE_JOYSTICK && layout->application != USAGE_GAMEPAD)) {
++            if (verbose) {
++                commons_log_info("Wheel", "%s: not the input interface (usage %08x)", path, layout->application);
++            }
++            close(fd);
++            continue;
++        }
++        commons_log_info("Wheel", "Opened %s read-only, %u fields", path, (unsigned) layout->count);
++        for (size_t f = 0; f < layout->count; f++) {
++            const wheel_hid_field_t *field = &layout->fields[f];
++            if (!is_button(field)) {
++                commons_log_info("Wheel", "Axis %02x:%02x, %u bits, %d to %d", WHEEL_HID_PAGE(field->usage),
++                                 WHEEL_HID_ID(field->usage), field->bit_size, field->logical_min, field->logical_max);
++            }
++        }
++        return fd;
++    }
++    return -1;
++}
++
++static void wheel_listen(session_wheel_t *wheel, int fd, const wheel_hid_layout_t *layout) {
++    wheel_values_t now = {0}, buttons = {0}, axes = {0};
++    Uint32 last_log = SDL_GetTicks() - LOG_INTERVAL_MS;
++    while (!SDL_AtomicGet(&wheel->stop)) {
++        struct pollfd pfd = {.fd = fd, .events = POLLIN};
++        int r = poll(&pfd, 1, POLL_MS);
++        if (r < 0 && errno != EINTR) {
++            return;
++        }
++        if (r > 0 && (pfd.revents & POLLIN)) {
++            uint8_t report[HID_MAX_DESCRIPTOR_SIZE];
++            ssize_t len = read(fd, report, sizeof(report));
++            if (len < 0 && errno != EAGAIN && errno != EINTR) {
++                return;
++            }
++            for (size_t i = 0; len > 0 && i < layout->count; i++) {
++                if (wheel_hid_read(layout, &layout->fields[i], report, (size_t) len, &now.values[i])) {
++                    now.valid[i] = true;
++                }
++            }
++            log_buttons(layout, &buttons, &now);
++            buttons = now;
++        } else if (r > 0) {
++            // Desligado da USB
++            return;
++        }
++        // Fora do "chegou relatório", para a última posição também sair quando o volante para
++        if (SDL_GetTicks() - last_log >= LOG_INTERVAL_MS && log_axes(layout, &axes, &now)) {
++            axes = now;
++            last_log = SDL_GetTicks();
++        }
++    }
++}
++
++static bool is_button(const wheel_hid_field_t *field) {
++    return field->bit_size == 1;
++}
++
++static void log_buttons(const wheel_hid_layout_t *layout, const wheel_values_t *before, const wheel_values_t *now) {
++    for (size_t i = 0; i < layout->count; i++) {
++        uint32_t usage = layout->fields[i].usage;
++        if (!is_button(&layout->fields[i]) || !now->valid[i]) {
++            continue;
++        }
++        if (now->values[i] != before->values[i]) {
++            commons_log_info("Wheel", "%s %u %s", WHEEL_HID_PAGE(usage) == PAGE_BUTTON ? "Button" : "Vendor button",
++                             WHEEL_HID_ID(usage), now->values[i] ? "down" : "up");
++        }
++    }
++}
++
++static bool log_axes(const wheel_hid_layout_t *layout, const wheel_values_t *before, const wheel_values_t *now) {
++    char line[256] = "";
++    size_t used = 0;
++    bool changed = false;
++    for (size_t i = 0; i < layout->count; i++) {
++        uint32_t usage = layout->fields[i].usage;
++        uint16_t page = WHEEL_HID_PAGE(usage);
++        // Só eixos da página comum e da de simulação; o resto é do fabricante e muda sem parar
++        if ((page != 0x01 && page != 0x02) || !now->valid[i]) {
++            continue;
++        }
++        changed |= !before->valid[i] || before->values[i] != now->values[i];
++        int n = snprintf(line + used, sizeof(line) - used, " %02x:%02x=%d", page, WHEEL_HID_ID(usage), now->values[i]);
++        if (n < 0 || (size_t) n >= sizeof(line) - used) {
++            break;
++        }
++        used += (size_t) n;
++    }
++    if (changed) {
++        commons_log_info("Wheel", "Axes%s", line);
++    }
++    return changed;
++}
+diff --git a/src/app/stream/input/session_wheel.h b/src/app/stream/input/session_wheel.h
+new file mode 100644
+index 00000000..12cbffcd
+--- /dev/null
++++ b/src/app/stream/input/session_wheel.h
+@@ -0,0 +1,19 @@
++#pragma once
++
++#include <SDL_atomic.h>
++#include <SDL_thread.h>
++
++/* Logitech G923 de Xbox e PC */
++#define WHEEL_USB_VENDOR 0x046d
++#define WHEEL_USB_PRODUCT 0xc26e
++
++/* Lê o volante direto do hidraw durante a transmissão. Só lê: o aparelho é aberto sem permissão de escrita,
++ * então por aqui não há como ligar o motor. */
++typedef struct session_wheel_t {
++    SDL_Thread *thread;
++    SDL_atomic_t stop;
++} session_wheel_t;
++
++void session_wheel_init(session_wheel_t *wheel);
++
++void session_wheel_deinit(session_wheel_t *wheel);
+diff --git a/src/app/stream/input/wheel_hid.c b/src/app/stream/input/wheel_hid.c
+new file mode 100644
+index 00000000..07de86e7
+--- /dev/null
++++ b/src/app/stream/input/wheel_hid.c
+@@ -0,0 +1,168 @@
++#include "wheel_hid.h"
++
++#include <string.h>
++
++#define MAX_USAGES 64
++#define MAX_REPORTS 16
++#define MAX_STACK 4
++
++typedef struct globals_t {
++    uint16_t usage_page;
++    int32_t logical_min, logical_max;
++    uint32_t logical_max_raw;
++    uint32_t report_size, report_count;
++    uint8_t report_id;
++} globals_t;
++
++typedef struct report_bits_t {
++    uint8_t id;
++    uint32_t bits;
++} report_bits_t;
++
++static uint32_t *report_bits(report_bits_t *reports, size_t *count, uint8_t id) {
++    for (size_t i = 0; i < *count; i++) {
++        if (reports[i].id == id) {
++            return &reports[i].bits;
++        }
++    }
++    if (*count == MAX_REPORTS) {
++        return NULL;
++    }
++    reports[*count].id = id;
++    reports[*count].bits = 0;
++    return &reports[(*count)++].bits;
++}
++
++static int32_t sign_extend(uint32_t value, unsigned bits) {
++    if (bits == 0 || bits >= 32) {
++        return (int32_t) value;
++    }
++    uint32_t sign = 1u << (bits - 1);
++    return (int32_t) ((value ^ sign) - sign);
++}
++
++bool wheel_hid_parse(wheel_hid_layout_t *layout, const uint8_t *desc, size_t len) {
++    memset(layout, 0, sizeof(*layout));
++
++    globals_t g = {0}, stack[MAX_STACK];
++    size_t depth = 0;
++    report_bits_t reports[MAX_REPORTS];
++    size_t reports_count = 0;
++    uint32_t usages[MAX_USAGES];
++    size_t usages_count = 0;
++    uint32_t usage_min = 0, usage_max = 0;
++    bool has_range = false;
++
++    for (size_t pos = 0; pos < len;) {
++        uint8_t prefix = desc[pos++];
++        if (prefix == 0xFE) {
++            // Item longo: tamanho no próximo byte, mais um de etiqueta
++            if (pos + 2 > len) { return false; }
++            pos += 2u + desc[pos];
++            continue;
++        }
++        unsigned size = prefix & 3u;
++        if (size == 3) { size = 4; }
++        if (pos + size > len) { return false; }
++        uint32_t raw = 0;
++        for (unsigned i = 0; i < size; i++) {
++            raw |= (uint32_t) desc[pos + i] << (8 * i);
++        }
++        pos += size;
++
++        // Usos de 4 bytes já trazem a página
++        uint32_t usage = size == 4 ? raw : WHEEL_HID_USAGE(g.usage_page, raw);
++
++        switch (prefix & 0xFCu) {
++            // Globais
++            case 0x04: g.usage_page = (uint16_t) raw; break;
++            case 0x14: g.logical_min = sign_extend(raw, size * 8); break;
++            case 0x24:
++                g.logical_max = sign_extend(raw, size * 8);
++                g.logical_max_raw = raw;
++                break;
++            case 0x74: g.report_size = raw; break;
++            case 0x84:
++                g.report_id = (uint8_t) raw;
++                layout->numbered = true;
++                break;
++            case 0x94: g.report_count = raw; break;
++            case 0xA4:
++                if (depth == MAX_STACK) { return false; }
++                stack[depth++] = g;
++                break;
++            case 0xB4:
++                if (depth == 0) { return false; }
++                g = stack[--depth];
++                break;
++            // Locais
++            case 0x08:
++                if (usages_count < MAX_USAGES) { usages[usages_count++] = usage; }
++                break;
++            case 0x18: usage_min = usage; has_range = true; break;
++            case 0x28: usage_max = usage; has_range = true; break;
++            // Principais
++            case 0x80: {
++                uint32_t *bits = report_bits(reports, &reports_count, g.report_id);
++                if (bits == NULL || g.report_size > 4096 || g.report_count > 4096) { return false; }
++                // Só campos variáveis (bit 1) e que não são preenchimento (bit 0)
++                bool usable = (raw & 3u) == 2u && g.report_size >= 1 && g.report_size <= 32;
++                for (uint32_t i = 0; usable && i < g.report_count; i++) {
++                    uint32_t field_usage;
++                    if (has_range) {
++                        field_usage = usage_min + i;
++                        if (field_usage > usage_max) { break; }
++                    } else if (usages_count > 0) {
++                        field_usage = usages[i < usages_count ? i : usages_count - 1];
++                    } else {
++                        break;
++                    }
++                    // Do fabricante, só interessam os botões de 1 bit; os blocos longos são de configuração e força
++                    if (WHEEL_HID_PAGE(field_usage) >= 0xFF00 && g.report_size != 1) { continue; }
++                    if (layout->count == WHEEL_HID_MAX_FIELDS) { break; }
++                    wheel_hid_field_t *field = &layout->fields[layout->count++];
++                    field->usage = field_usage;
++                    field->bit_offset = *bits + i * g.report_size;
++                    field->bit_size = (uint8_t) g.report_size;
++                    field->report_id = g.report_id;
++                    field->logical_min = g.logical_min;
++                    // Muitos aparelhos escrevem 255 em um byte só, que com sinal viraria -1
++                    field->logical_max = g.logical_min >= 0 && g.logical_max < g.logical_min
++                                         ? (int32_t) g.logical_max_raw : g.logical_max;
++                }
++                *bits += g.report_size * g.report_count;
++                break;
++            }
++            case 0xA0:
++                if (layout->application == 0 && raw == 1 && usages_count > 0) {
++                    layout->application = usages[0];
++                }
++                break;
++            default: break;
++        }
++        // Todo item principal encerra os locais
++        if ((prefix & 0x0Cu) == 0) {
++            usages_count = 0;
++            has_range = false;
++            usage_min = usage_max = 0;
++        }
++    }
++    return layout->count > 0;
++}
++
++bool wheel_hid_read(const wheel_hid_layout_t *layout, const wheel_hid_field_t *field, const uint8_t *report,
++                    size_t len, int32_t *value) {
++    if (layout->numbered) {
++        if (len < 1 || report[0] != field->report_id) { return false; }
++        report++;
++        len--;
++    }
++    if ((size_t) field->bit_offset + field->bit_size > len * 8) { return false; }
++    uint32_t raw = 0;
++    for (unsigned i = 0; i < field->bit_size; i++) {
++        uint32_t bit = field->bit_offset + i;
++        raw |= (uint32_t) ((report[bit / 8] >> (bit % 8)) & 1u) << i;
++    }
++    *value = field->logical_min < 0 ? sign_extend(raw, field->bit_size) : (int32_t) raw;
++    return true;
++}
+diff --git a/src/app/stream/input/wheel_hid.h b/src/app/stream/input/wheel_hid.h
+new file mode 100644
+index 00000000..9dbe2446
+--- /dev/null
++++ b/src/app/stream/input/wheel_hid.h
+@@ -0,0 +1,35 @@
++#pragma once
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++/* Leitor de descritor e relatório HID, só com o que um volante precisa. Não acessa nenhum aparelho. */
++
++#define WHEEL_HID_MAX_FIELDS 96
++
++#define WHEEL_HID_USAGE(page, id) (((uint32_t) (page) << 16) | (uint16_t) (id))
++#define WHEEL_HID_PAGE(usage) ((uint16_t) ((usage) >> 16))
++#define WHEEL_HID_ID(usage) ((uint16_t) (usage))
++
++typedef struct wheel_hid_field_t {
++    uint32_t usage;
++    uint32_t bit_offset;
++    uint8_t bit_size;
++    uint8_t report_id;
++    int32_t logical_min, logical_max;
++} wheel_hid_field_t;
++
++typedef struct wheel_hid_layout_t {
++    /* Uso da primeira coleção: 0x00010004 (joystick) ou 0x00010005 (gamepad) na interface que interessa. */
++    uint32_t application;
++    bool numbered;
++    size_t count;
++    wheel_hid_field_t fields[WHEEL_HID_MAX_FIELDS];
++} wheel_hid_layout_t;
++
++bool wheel_hid_parse(wheel_hid_layout_t *layout, const uint8_t *desc, size_t len);
++
++/* Lê um campo de um relatório como veio do hidraw. Devolve false se o campo não está nesse relatório. */
++bool wheel_hid_read(const wheel_hid_layout_t *layout, const wheel_hid_field_t *field, const uint8_t *report,
++                    size_t len, int32_t *value);
+diff --git a/tests/app/stream/input/CMakeLists.txt b/tests/app/stream/input/CMakeLists.txt
+index d4ef60ab..58eaaf5e 100644
+--- a/tests/app/stream/input/CMakeLists.txt
++++ b/tests/app/stream/input/CMakeLists.txt
+@@ -1 +1,2 @@
+ add_unit_test(test_vmouse_rest test_vmouse_rest.c)
++add_unit_test(test_wheel_hid test_wheel_hid.c)
+diff --git a/tests/app/stream/input/test_wheel_hid.c b/tests/app/stream/input/test_wheel_hid.c
+new file mode 100644
+index 00000000..e4562511
+--- /dev/null
++++ b/tests/app/stream/input/test_wheel_hid.c
+@@ -0,0 +1,103 @@
++#include "unity.h"
++#include "stream/input/wheel_hid.h"
++
++void setUp(void) {
++}
++
++void tearDown(void) {
++}
++
++// Descritor da interface de entrada do G923 046d:c26e
++static const uint8_t desc_wheel[] = {
++        0x05, 0x01, 0x09, 0x04, 0xA1, 0x01, 0xA1, 0x02, 0x85, 0x01, 0x15, 0x00, 0x25, 0x07, 0x35, 0x00,
++        0x46, 0x3B, 0x01, 0x65, 0x14, 0x09, 0x39, 0x75, 0x04, 0x95, 0x01, 0x81, 0x42, 0x65, 0x00, 0x25,
++        0x01, 0x45, 0x01, 0x05, 0x09, 0x19, 0x01, 0x29, 0x17, 0x75, 0x01, 0x95, 0x17, 0x81, 0x02, 0x95,
++        0x05, 0x81, 0x03, 0x27, 0xFF, 0xFF, 0x00, 0x00, 0x47, 0xFF, 0xFF, 0x00, 0x00, 0x05, 0x01, 0x09,
++        0x30, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02, 0x26, 0xFF, 0x00, 0x46, 0xFF, 0x00, 0x09, 0x31, 0x09,
++        0x32, 0x09, 0x35, 0x75, 0x08, 0x95, 0x03, 0x81, 0x02, 0x25, 0x01, 0x45, 0x01, 0x06, 0x09, 0xFF,
++        0x19, 0x01, 0x29, 0x03, 0x75, 0x01, 0x95, 0x03, 0x81, 0x02, 0x95, 0x05, 0x81, 0x03, 0xC0, 0xC0,
++        0x06, 0x43, 0xFF, 0x0A, 0x02, 0x06, 0xA1, 0x01, 0x85, 0x11, 0x75, 0x08, 0x95, 0x13, 0x15, 0x00,
++        0x26, 0xFF, 0x00, 0x09, 0x02, 0x81, 0x00, 0x09, 0x02, 0x91, 0x00, 0xC0, 0x06, 0x43, 0xFF, 0x0A,
++        0x04, 0x06, 0xA1, 0x01, 0x85, 0x12, 0x75, 0x08, 0x95, 0x3F, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x09,
++        0x04, 0x81, 0x00, 0x09, 0x04, 0x91, 0x00, 0xC0,
++};
++
++static const uint8_t desc_numbered[] = {
++        0x05, 0x01, 0x09, 0x05, 0xA1, 0x01,
++        0x85, 0x01, 0x16, 0x00, 0x80, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x01, 0x09, 0x30, 0x81, 0x02,
++        0x85, 0x02, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x09, 0x31, 0x81, 0x02,
++        0xC0,
++};
++
++static int32_t value_of(const wheel_hid_layout_t *layout, uint32_t usage, const uint8_t *report, size_t len) {
++    for (size_t i = 0; i < layout->count; i++) {
++        int32_t value;
++        if (layout->fields[i].usage == usage && wheel_hid_read(layout, &layout->fields[i], report, len, &value)) {
++            return value;
++        }
++    }
++    TEST_FAIL_MESSAGE("usage not found");
++    return 0;
++}
++
++void test_wheel(void) {
++    wheel_hid_layout_t layout;
++    TEST_ASSERT_TRUE(wheel_hid_parse(&layout, desc_wheel, sizeof(desc_wheel)));
++    TEST_ASSERT_EQUAL_HEX32(WHEEL_HID_USAGE(0x01, 0x04), layout.application);
++    TEST_ASSERT_TRUE(layout.numbered);
++    // Direcional, 23 botões, volante, 3 pedais e 3 botões do fabricante
++    TEST_ASSERT_EQUAL(1 + 23 + 1 + 3 + 3, layout.count);
++
++    // Direcional 8 (solto), botões 1 e 23, volante 0x8001, pedais 255, 128 e 0, terceiro botão do fabricante
++    const uint8_t report[11] = {0x01, 0x18, 0x00, 0x00, 0x04, 0x01, 0x80, 0xFF, 0x80, 0x00, 0x04};
++    TEST_ASSERT_EQUAL(8, value_of(&layout, WHEEL_HID_USAGE(0x01, 0x39), report, sizeof(report)));
++    TEST_ASSERT_EQUAL(1, value_of(&layout, WHEEL_HID_USAGE(0x09, 1), report, sizeof(report)));
++    TEST_ASSERT_EQUAL(0, value_of(&layout, WHEEL_HID_USAGE(0x09, 2), report, sizeof(report)));
++    TEST_ASSERT_EQUAL(1, value_of(&layout, WHEEL_HID_USAGE(0x09, 23), report, sizeof(report)));
++    TEST_ASSERT_EQUAL(0x8001, value_of(&layout, WHEEL_HID_USAGE(0x01, 0x30), report, sizeof(report)));
++    TEST_ASSERT_EQUAL(255, value_of(&layout, WHEEL_HID_USAGE(0x01, 0x31), report, sizeof(report)));
++    TEST_ASSERT_EQUAL(128, value_of(&layout, WHEEL_HID_USAGE(0x01, 0x32), report, sizeof(report)));
++    TEST_ASSERT_EQUAL(0, value_of(&layout, WHEEL_HID_USAGE(0x01, 0x35), report, sizeof(report)));
++    TEST_ASSERT_EQUAL(0, value_of(&layout, WHEEL_HID_USAGE(0xFF09, 1), report, sizeof(report)));
++    TEST_ASSERT_EQUAL(1, value_of(&layout, WHEEL_HID_USAGE(0xFF09, 3), report, sizeof(report)));
++
++    // Resposta de configuração na mesma interface: nenhum campo do volante pode sair dela
++    const uint8_t hidpp[20] = {0x11, 0xFF, 0x0B, 0x1A, 0xFF, 0xFF};
++    int32_t value;
++    for (size_t i = 0; i < layout.count; i++) {
++        TEST_ASSERT_FALSE(wheel_hid_read(&layout, &layout.fields[i], hidpp, sizeof(hidpp), &value));
++    }
++}
++
++void test_numbered_reports(void) {
++    wheel_hid_layout_t layout;
++    TEST_ASSERT_TRUE(wheel_hid_parse(&layout, desc_numbered, sizeof(desc_numbered)));
++    TEST_ASSERT_TRUE(layout.numbered);
++    TEST_ASSERT_EQUAL(2, layout.count);
++    const uint8_t first[] = {0x01, 0xFE, 0xFF}, second[] = {0x02, 0xC8};
++    int32_t value = 0;
++    TEST_ASSERT_TRUE(wheel_hid_read(&layout, &layout.fields[0], first, sizeof(first), &value));
++    TEST_ASSERT_EQUAL(-2, value);
++    TEST_ASSERT_FALSE(wheel_hid_read(&layout, &layout.fields[1], first, sizeof(first), &value));
++    TEST_ASSERT_TRUE(wheel_hid_read(&layout, &layout.fields[1], second, sizeof(second), &value));
++    TEST_ASSERT_EQUAL(200, value);
++}
++
++void test_truncated(void) {
++    wheel_hid_layout_t layout;
++    for (size_t len = 0; len < sizeof(desc_wheel); len++) {
++        wheel_hid_parse(&layout, desc_wheel, len);
++    }
++    TEST_ASSERT_TRUE(wheel_hid_parse(&layout, desc_wheel, sizeof(desc_wheel)));
++    const uint8_t report[4] = {0x01};
++    int32_t value;
++    TEST_ASSERT_FALSE(wheel_hid_read(&layout, &layout.fields[26], report, sizeof(report), &value));
++}
++
++int main(void) {
++    UNITY_BEGIN();
++    RUN_TEST(test_wheel);
++    RUN_TEST(test_numbered_reports);
++    RUN_TEST(test_truncated);
++    return UNITY_END();
++}

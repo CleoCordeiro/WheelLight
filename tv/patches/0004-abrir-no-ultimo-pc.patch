@@ -1,0 +1,221 @@
+diff --git a/src/app/app_launch.c b/src/app/app_launch.c
+index e6b502c4..3a24c8a2 100644
+--- a/src/app/app_launch.c
++++ b/src/app/app_launch.c
+@@ -1,7 +1,25 @@
+ #include "app_launch.h"
++#include "app_settings.h"
+ 
+ #include <stddef.h>
+ #include <stdlib.h>
++#include <string.h>
++
++app_launch_params_t *app_launch_params_or_last(app_launch_params_t *params, const app_settings_t *settings) {
++    if (params != NULL && !uuidstr_is_empty(&params->default_host_uuid)) {
++        return params;
++    }
++    if (!settings->autoconnect || settings->last_host == NULL || strlen(settings->last_host) != UUIDSTR_LENGTH ||
++        settings->last_app <= 0) {
++        return params;
++    }
++    if (params == NULL) {
++        params = calloc(1, sizeof(app_launch_params_t));
++    }
++    uuidstr_fromstr(&params->default_host_uuid, settings->last_host);
++    params->default_app_id = settings->last_app;
++    return params;
++}
+ 
+ void app_launch_param_free(app_launch_params_t *param) {
+     if (param == NULL) {
+diff --git a/src/app/app_launch.h b/src/app/app_launch.h
+index ad66b998..cc2528c3 100644
+--- a/src/app/app_launch.h
++++ b/src/app/app_launch.h
+@@ -3,6 +3,7 @@
+ #include "uuidstr.h"
+ 
+ typedef struct app_t app_t;
++typedef struct app_settings_t app_settings_t;
+ 
+ typedef struct app_launch_params_t {
+     uuidstr_t default_host_uuid;
+@@ -11,4 +12,8 @@ typedef struct app_launch_params_t {
+ 
+ app_launch_params_t *app_handle_launch(app_t *app, int argc, char *argv[]);
+ 
++/* Sem PC escolhido na abertura, usa o último PC e o último app, se a opção estiver ligada.
++ * Pode criar os parâmetros; use sempre o ponteiro devolvido. */
++app_launch_params_t *app_launch_params_or_last(app_launch_params_t *params, const app_settings_t *settings);
++
+ void app_launch_param_free(app_launch_params_t *param);
+\ No newline at end of file
+diff --git a/src/app/app_settings.c b/src/app/app_settings.c
+index c7629a74..555893af 100644
+--- a/src/app/app_settings.c
++++ b/src/app/app_settings.c
+@@ -83,6 +83,9 @@ void settings_initialize(app_settings_t *config, char *conf_dir) {
+     config->hevc = true;
+     config->av1 = false;
+     config->stick_deadzone = 7;
++    config->autoconnect = true;
++    config->last_host = NULL;
++    config->last_app = 0;
+ 
+     config->conf_dir = conf_dir;
+     config->ini_path = path_join(conf_dir, CONF_NAME_MOONLIGHT);
+@@ -119,6 +122,11 @@ bool settings_save(app_settings_t *config) {
+     ini_write_bool(fp, "localaudio", config->localaudio);
+     ini_write_bool(fp, "quitappafter", config->quitappafter);
+     ini_write_bool(fp, "viewonly", config->viewonly);
++    ini_write_bool(fp, "autoconnect", config->autoconnect);
++    if (config->last_host && config->last_host[0]) {
++        ini_write_string(fp, "last_host", config->last_host);
++        ini_write_int(fp, "last_app", config->last_app);
++    }
+ 
+     ini_write_section(fp, "input");
+     ini_write_bool(fp, "absmouse", config->absmouse);
+@@ -166,6 +174,7 @@ void settings_clear(app_settings_t *config) {
+     free_nullable(config->audio_backend);
+     free_nullable(config->audio_device);
+     free_nullable(config->language);
++    free_nullable(config->last_host);
+     free_nullable(config->ini_path);
+     free_nullable(config->condb_path);
+     free_nullable(config->key_dir);
+@@ -289,6 +298,12 @@ static int settings_parse(app_settings_t *config, const char *section, const cha
+         config->quitappafter = INI_IS_TRUE(value);
+     } else if (INI_NAME_MATCH("viewonly")) {
+         config->viewonly = INI_IS_TRUE(value);
++    } else if (INI_FULL_MATCH("host", "autoconnect")) {
++        config->autoconnect = INI_IS_TRUE(value);
++    } else if (INI_FULL_MATCH("host", "last_host")) {
++        set_string(&config->last_host, value);
++    } else if (INI_FULL_MATCH("host", "last_app")) {
++        set_int(&config->last_app, value);
+     } else if (INI_NAME_MATCH("absmouse")) {
+         config->absmouse = INI_IS_TRUE(value);
+     } else if (INI_NAME_MATCH("virtual_mouse")) {
+diff --git a/src/app/app_settings.h b/src/app/app_settings.h
+index 61002ce9..46ff0e5b 100644
+--- a/src/app/app_settings.h
++++ b/src/app/app_settings.h
+@@ -64,6 +64,10 @@ typedef struct app_settings_t {
+     bool hevc;
+     bool av1;
+     int stick_deadzone;
++    /* Abre já transmitindo o último app do último PC */
++    bool autoconnect;
++    char *last_host;
++    int last_app;
+ 
+     char *conf_dir;
+     char *ini_path;
+diff --git a/src/app/ui/launcher/apps.controller.c b/src/app/ui/launcher/apps.controller.c
+index 3dd8dd2c..95314867 100644
+--- a/src/app/ui/launcher/apps.controller.c
++++ b/src/app/ui/launcher/apps.controller.c
+@@ -595,6 +595,11 @@ static void item_longpress_cb(lv_event_t *event) {
+ 
+ static void launcher_launch_game(apps_fragment_t *controller, const apploader_item_t *app) {
+     LV_ASSERT(app->base.id != 0);
++    // Grava já: a TV pode encerrar o app sem passar pela saída normal
++    free(app_configuration->last_host);
++    app_configuration->last_host = uuidstr_tostr(&controller->uuid);
++    app_configuration->last_app = app->base.id;
++    settings_save(app_configuration);
+     streaming_scene_arg_t args = {
+             .global = controller->global,
+             .uuid = controller->uuid,
+diff --git a/src/app/ui/settings/panes/host.pane.c b/src/app/ui/settings/panes/host.pane.c
+index 3a335ecc..7da1c880 100644
+--- a/src/app/ui/settings/panes/host.pane.c
++++ b/src/app/ui/settings/panes/host.pane.c
+@@ -23,6 +23,8 @@ static lv_obj_t *create_obj(lv_fragment_t *self, lv_obj_t *container) {
+     lv_obj_set_layout(view, LV_LAYOUT_FLEX);
+     lv_obj_set_flex_flow(view, LV_FLEX_FLOW_COLUMN);
+     lv_obj_set_flex_align(view, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
++    pref_checkbox(view, "Abrir direto no último PC", &app_configuration->autoconnect, false);
++    pref_desc_label(view, "Ao abrir, o WheelLight já conecta no último PC e no último app usados.", false);
+     pref_checkbox(view, locstr("Optimize game settings for streaming"), &app_configuration->sops, false);
+     pref_desc_label(view, locstr("Change in-game settings to optimize for streaming. Resolution will be "
+                                  "limited to 720p, 1080p or 4K. Framerate will be also limited to 30/60 FPS."),
+diff --git a/src/main.c b/src/main.c
+index 863aeaa0..ca03f28e 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -33,6 +33,7 @@ int main(int argc, char *argv[]) {
+ 
+     app_launch_params_t *params = app_handle_launch(&app, argc, argv);
+ 
++    params = app_launch_params_or_last(params, &app.settings);
+     app_ui_open(&app.ui, true, params);
+ 
+     while (app.running) {
+diff --git a/tests/app/test_settings.c b/tests/app/test_settings.c
+index 6bb2ac47..42d40ea5 100644
+--- a/tests/app/test_settings.c
++++ b/tests/app/test_settings.c
+@@ -1,7 +1,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include "unity.h"
+ #include "app_settings.h"
++#include "app_launch.h"
+ #include "uuidstr.h"
+ 
+ #ifndef FIXTURES_PATH_PREFIX
+@@ -39,6 +41,8 @@ void testWriteINI() {
+     settings.touchpad_speed = 175;
+     settings.touchpad_multitouch = false;
+     settings.touchpad_natural_scroll = false;
++    settings.last_host = strdup("01234567-89ab-cdef-0123-456789abcdef");
++    settings.last_app = 881448767;
+ 
+     char *ini_backup = settings.ini_path;
+     settings.ini_path = "settings_write_tmp.ini";
+@@ -56,6 +60,9 @@ void testWriteINI() {
+     TEST_ASSERT_EQUAL_INT(175, loaded.touchpad_speed);
+     TEST_ASSERT_FALSE(loaded.touchpad_multitouch);
+     TEST_ASSERT_FALSE(loaded.touchpad_natural_scroll);
++    TEST_ASSERT_TRUE(loaded.autoconnect);
++    TEST_ASSERT_EQUAL_STRING("01234567-89ab-cdef-0123-456789abcdef", loaded.last_host);
++    TEST_ASSERT_EQUAL_INT(881448767, loaded.last_app);
+ 
+     settings_clear(&loaded);
+     remove("settings_write_tmp.ini");
+@@ -91,10 +98,32 @@ void testControllerTouchpadUnknownMode() {
+     remove("settings_unknown_tmp.ini");
+ }
+ 
++void testLaunchLastHost() {
++    const char *uuid = "01234567-89ab-cdef-0123-456789abcdef";
++    TEST_ASSERT_NULL(app_launch_params_or_last(NULL, &settings));
++
++    settings.last_host = strdup(uuid);
++    settings.last_app = 42;
++    app_launch_params_t *params = app_launch_params_or_last(NULL, &settings);
++    TEST_ASSERT_NOT_NULL(params);
++    TEST_ASSERT_TRUE(uuidstr_t_equals_s(&params->default_host_uuid, uuid));
++    TEST_ASSERT_EQUAL_INT(42, params->default_app_id);
++
++    // Um PC pedido na abertura vale mais que o último
++    params->default_app_id = 7;
++    TEST_ASSERT_EQUAL_PTR(params, app_launch_params_or_last(params, &settings));
++    TEST_ASSERT_EQUAL_INT(7, params->default_app_id);
++    app_launch_param_free(params);
++
++    settings.autoconnect = false;
++    TEST_ASSERT_NULL(app_launch_params_or_last(NULL, &settings));
++}
++
+ int main() {
+     UNITY_BEGIN();
+     RUN_TEST(testReadINI);
+     RUN_TEST(testWriteINI);
++    RUN_TEST(testLaunchLastHost);
+     RUN_TEST(testControllerTouchpadDefaults);
+     RUN_TEST(testControllerTouchpadUnknownMode);
+     return UNITY_END();
