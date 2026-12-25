@@ -64,6 +64,8 @@ if [ "$(git -C "$SRC_DIR" rev-parse HEAD)" != "$MOONLIGHT_COMMIT" ] || [ "$(cat 
   echo "$PATCHES_SHA" > "$SRC_DIR/.git/patches-aplicados"
 fi
 
+cp "$TV_DIR"/icones/{icon,icon_large,splash}.png "$SRC_DIR/deploy/webos/"
+
 OPUS_DIR=$SRC_DIR/build/webos-easy_build/ext_opus-prefix/src
 mkdir -p "$OPUS_DIR"
 baixar "$OPUS_URL" "$OPUS_SHA256" "$OPUS_DIR/opus-1.4.tar.gz"

@@ -12,7 +12,7 @@ index 5743ccd0..c7461b71 100644
  elseif (TARGET_STEAMLINK)
      set(OS_LINUX TRUE)
 diff --git a/deploy/webos/appinfo.json b/deploy/webos/appinfo.json
-index c636f42e..22138518 100644
+index c636f42e..ad4e3bfd 100644
 --- a/deploy/webos/appinfo.json
 +++ b/deploy/webos/appinfo.json
 @@ -4,12 +4,12 @@
@@ -22,7 +22,8 @@ index c636f42e..22138518 100644
 -    "title": "Moonlight",
 +    "title": "WheelLight",
      "icon": "icon.png",
-     "iconColor": "#ffffff",
+-    "iconColor": "#ffffff",
++    "iconColor": "#121826",
      "largeIcon": "icon_large.png",
      "splashBackground": "splash.png",
 -    "dialAppName": "Moonlight",
@@ -30,3 +31,16 @@ index c636f42e..22138518 100644
      "appDescription": "Open Source NVIDIA GameStream Client",
      "supportTouchMode": "full",
      "useAllMouseButtons": true
+diff --git a/src/app/ui/launcher/launcher.view.c b/src/app/ui/launcher/launcher.view.c
+index e8370a11..f9a2954c 100644
+--- a/src/app/ui/launcher/launcher.view.c
++++ b/src/app/ui/launcher/launcher.view.c
+@@ -90,7 +90,7 @@ lv_obj_t *launcher_win_create(lv_fragment_t *self, lv_obj_t *parent) {
+     lv_obj_t *title_label = lv_label_create(title);
+     lv_obj_set_style_pad_hor(title_label, 0, 0);
+     lv_obj_set_style_text_font(title_label, lv_theme_get_font_large(title), 0);
+-    lv_label_set_text_static(title_label, "Moonlight");
++    lv_label_set_text_static(title_label, "WheelLight");
+     lv_obj_get_style_flex_grow(title_label, 1);
+ 
+     lv_obj_t *pclist = lv_list_create(nav);

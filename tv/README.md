@@ -18,6 +18,8 @@ O pacote sai em `tv/build/dist/`. Precisa de Linux x86_64; o Ubuntu no WSL serve
 
 ## Mudanças em relação ao original
 
-`0001-identificador-proprio.patch` troca o identificador para `com.wheellight.moonlight` e o nome na TV para "WheelLight". Assim ele instala ao lado do original, sem substituir.
+`0001-identificador-proprio.patch` troca o identificador para `com.wheellight.moonlight` e o nome na TV e dentro do app para "WheelLight". Assim ele instala ao lado do original, sem substituir.
 
 `0002-lista-de-controles.patch` usa uma versão fixa da lista de controles e para a compilação se ela vier vazia.
+
+O ícone e a tela de abertura vêm de `icones/`, feitos por `icones/gerar.py`, para não confundir com o original.
