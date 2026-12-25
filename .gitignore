@@ -1,0 +1,10 @@
+# Dados do PC e da casa: nunca vão para o repositório
+DADOS-DO-PC.md
+
+# Compilação
+build/
+dist/
+*.ipk
+
+# Registros de teste
+*.log
