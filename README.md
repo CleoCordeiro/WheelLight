@@ -31,6 +31,10 @@ No começo. A primeira etapa é compilar o Moonlight sem mudanças e instalar ao
 - [Sunshine](https://github.com/LizardByte/Sunshine)
 - [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c)
 
+## Caminho escolhido
+
+O volante parte do MoonlightWeb: o driver virtual dele e a parte que recria o G923 no Windows entram no nosso Sunshine, no lugar do vJoy. A TV continua com o Moonlight, porque o MoonlightWeb só lê o volante pelo Chrome ou Edge de um computador. A proteção do motor continua na TV.
+
 ## Para reutilizar ou estudar
 
 Nada disto foi testado aqui ainda.
