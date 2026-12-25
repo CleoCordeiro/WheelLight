@@ -14,7 +14,10 @@ O pacote sai em `tv/build/dist/`. Precisa de Linux x86_64; o Ubuntu no WSL serve
 | moonlight-tv | `41753dba3d804f1d25707c6583640681be004cba` (1.6.37) |
 | Kit de compilação | buildroot-nc4 `webos-a38c582` |
 | Empacotador | ares-package 0.7.3 |
+| Lista de controles | SDL_GameControllerDB `3fcd764d7663159540146fc2840e044938581c1e` |
 
-## Mudança em relação ao original
+## Mudanças em relação ao original
 
 `0001-identificador-proprio.patch` troca o identificador para `com.wheellight.moonlight` e o nome na TV para "WheelLight". Assim ele instala ao lado do original, sem substituir.
+
+`0002-lista-de-controles.patch` usa uma versão fixa da lista de controles e para a compilação se ela vier vazia.
