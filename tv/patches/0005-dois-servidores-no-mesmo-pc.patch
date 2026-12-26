@@ -1,0 +1,254 @@
+diff --git a/src/app/backend/pcmanager/discovery/impl/CMakeLists.txt b/src/app/backend/pcmanager/discovery/impl/CMakeLists.txt
+index 4e72134b..2164c54d 100644
+--- a/src/app/backend/pcmanager/discovery/impl/CMakeLists.txt
++++ b/src/app/backend/pcmanager/discovery/impl/CMakeLists.txt
+@@ -5,7 +5,7 @@ check_symbol_exists(DNSServiceCreateConnection "dns_sd.h" HAVE_DNSSD)
+ if (HAVE_DNSSD)
+     target_sources(moonlight-lib PRIVATE dnssd.c)
+ else ()
+-    target_sources(moonlight-lib PRIVATE microdns.c)
++    target_sources(moonlight-lib PRIVATE microdns.c microdns_hosts.c)
+     if (OS_WINDOWS)
+         pkg_check_modules(MICRODNS REQUIRED microdns)
+         target_link_libraries(moonlight-lib PUBLIC ${MICRODNS_LIBRARIES})
+diff --git a/src/app/backend/pcmanager/discovery/impl/microdns.c b/src/app/backend/pcmanager/discovery/impl/microdns.c
+index fbae12d9..1bd12af6 100644
+--- a/src/app/backend/pcmanager/discovery/impl/microdns.c
++++ b/src/app/backend/pcmanager/discovery/impl/microdns.c
+@@ -16,19 +16,24 @@
+  *
+  */
+ #include "impl.h"
++#include "microdns_hosts.h"
+ 
+ #include <microdns/microdns.h>
+ #include "sockaddr.h"
+ #include "logging.h"
+ 
++#define SERVICE_NAME "_nvstream._tcp.local"
++
+ static void discovery_callback(discovery_task_t *task, int status, const struct rr_entry *entries);
+ 
++static void host_callback(const sockaddr_t *addr, void *arg);
++
+ static bool discovery_is_stopped(discovery_task_t *task);
+ 
+ int discovery_worker(discovery_task_t *task) {
+     int r;
+     char err[128];
+-    static const char *const service_name[] = {"_nvstream._tcp.local"};
++    static const char *const service_name[] = {SERVICE_NAME};
+ 
+     struct mdns_ctx *ctx = NULL;
+     if ((r = mdns_init(&ctx, NULL, MDNS_PORT)) < 0) {
+@@ -66,31 +71,12 @@ void discovery_callback(discovery_task_t *task, int status, const struct rr_entr
+         return;
+     }
+     if (task->stop) { return; }
+-    sockaddr_t *addr = sockaddr_new();
+-    for (const struct rr_entry *cur = entries; cur != NULL; cur = cur->next) {
+-        switch (cur->type) {
+-            case RR_A: {
+-                if (addr->sa_family != AF_UNSPEC) { continue; }
+-                sockaddr_set_ip(addr, AF_INET, &cur->data.A.addr);
+-                break;
+-            }
+-            case RR_AAAA: {
+-                if (addr->sa_family != AF_UNSPEC) { continue; }
+-                // Ignore any link-local addresses
+-                if (IN6_IS_ADDR_LINKLOCAL(&cur->data.AAAA.addr)) { continue; }
+-//                sockaddr_set_ip(addr, AF_INET6, &cur->data.AAAA.addr);
+-                break;
+-            }
+-            case RR_SRV: {
+-                sockaddr_set_port(addr, cur->data.SRV.port);
+-                break;
+-            }
+-        }
+-    }
+-    if (addr->sa_family != AF_UNSPEC) {
+-        discovery_discovered(task->discovery, addr);
+-    }
+-    sockaddr_free(addr);
++    microdns_foreach_host(entries, SERVICE_NAME, host_callback, task);
++}
++
++static void host_callback(const sockaddr_t *addr, void *arg) {
++    discovery_task_t *task = arg;
++    discovery_discovered(task->discovery, addr);
+ }
+ 
+ bool discovery_is_stopped(discovery_task_t *task) {
+diff --git a/src/app/backend/pcmanager/discovery/impl/microdns_hosts.c b/src/app/backend/pcmanager/discovery/impl/microdns_hosts.c
+new file mode 100644
+index 00000000..55912f8f
+--- /dev/null
++++ b/src/app/backend/pcmanager/discovery/impl/microdns_hosts.c
+@@ -0,0 +1,39 @@
++#include "microdns_hosts.h"
++
++#include <stdbool.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++static bool is_instance_of(const char *name, const char *service);
++
++static const struct rr_entry *find_address(const struct rr_entry *entries, const char *target);
++
++void microdns_foreach_host(const struct rr_entry *entries, const char *service, microdns_host_fn fn, void *arg) {
++    for (const struct rr_entry *cur = entries; cur != NULL; cur = cur->next) {
++        if (cur->type != RR_SRV || !is_instance_of(cur->name, service)) { continue; }
++        const struct rr_entry *a = find_address(entries, cur->data.SRV.target);
++        if (a == NULL) { continue; }
++        sockaddr_t *addr = sockaddr_new();
++        sockaddr_set_ip(addr, AF_INET, &a->data.A.addr);
++        sockaddr_set_port(addr, cur->data.SRV.port);
++        fn(addr, arg);
++        sockaddr_free(addr);
++    }
++}
++
++static bool is_instance_of(const char *name, const char *service) {
++    if (name == NULL) { return false; }
++    size_t name_len = strlen(name), service_len = strlen(service);
++    return name_len > service_len && name[name_len - service_len - 1] == '.' &&
++           strcasecmp(name + name_len - service_len, service) == 0;
++}
++
++static const struct rr_entry *find_address(const struct rr_entry *entries, const char *target) {
++    for (const struct rr_entry *cur = entries; cur != NULL; cur = cur->next) {
++        if (cur->type == RR_A && cur->name != NULL && target != NULL && strcasecmp(cur->name, target) == 0) {
++            return cur;
++        }
++    }
++    return NULL;
++}
+diff --git a/src/app/backend/pcmanager/discovery/impl/microdns_hosts.h b/src/app/backend/pcmanager/discovery/impl/microdns_hosts.h
+new file mode 100644
+index 00000000..927bdb01
+--- /dev/null
++++ b/src/app/backend/pcmanager/discovery/impl/microdns_hosts.h
+@@ -0,0 +1,13 @@
++#pragma once
++
++#include <microdns/microdns.h>
++
++#include "sockaddr.h"
++
++typedef void (*microdns_host_fn)(const sockaddr_t *addr, void *arg);
++
++/**
++ * Chama fn uma vez para cada servidor anunciado na resposta.
++ * Um PC com dois Sunshines anuncia os dois no mesmo pacote: um registro SRV (porta) para cada um e um só registro A.
++ */
++void microdns_foreach_host(const struct rr_entry *entries, const char *service, microdns_host_fn fn, void *arg);
+diff --git a/src/app/backend/pcmanager/pclist.c b/src/app/backend/pcmanager/pclist.c
+index d116334e..ca408a14 100644
+--- a/src/app/backend/pcmanager/pclist.c
++++ b/src/app/backend/pcmanager/pclist.c
+@@ -197,7 +197,14 @@ static int pclist_ll_compare_address(pclist_t *other, const void *v) {
+     SDL_assert_release(other->server);
+     SDL_assert_release(other->server->serverInfo.address);
+     const sockaddr_t *addr = (const sockaddr_t *) v;
+-    return 0;
++    char ip[64];
++    if (sockaddr_get_ip_str(addr, ip, sizeof(ip)) != 0 ||
++        SDL_strcmp(other->server->serverInfo.address, ip) != 0) {
++        return -1;
++    }
++    // Dois servidores podem estar no mesmo endereço, em portas diferentes. Porta 0 é a padrão.
++    uint16_t port = sockaddr_get_port(addr), other_port = other->server->extPort;
++    return (port == 0 ? 47989 : port) != (other_port == 0 ? 47989 : other_port);
+ }
+ 
+ static int pclist_ll_compare_uuid(pclist_t *other, const void *v) {
+diff --git a/tests/app/backend/pcmanager/discovery/CMakeLists.txt b/tests/app/backend/pcmanager/discovery/CMakeLists.txt
+index f2cf18c5..a7657366 100644
+--- a/tests/app/backend/pcmanager/discovery/CMakeLists.txt
++++ b/tests/app/backend/pcmanager/discovery/CMakeLists.txt
+@@ -1 +1,5 @@
+-add_unit_test(test_throttle test_throttle.c)
+\ No newline at end of file
++add_unit_test(test_throttle test_throttle.c)
++
++if (NOT HAVE_DNSSD)
++    add_unit_test(test_microdns_hosts test_microdns_hosts.c)
++endif ()
+diff --git a/tests/app/backend/pcmanager/discovery/test_microdns_hosts.c b/tests/app/backend/pcmanager/discovery/test_microdns_hosts.c
+new file mode 100644
+index 00000000..bdb4a937
+--- /dev/null
++++ b/tests/app/backend/pcmanager/discovery/test_microdns_hosts.c
+@@ -0,0 +1,71 @@
++#include "unity.h"
++#include "backend/pcmanager/discovery/impl/microdns_hosts.h"
++
++#include <arpa/inet.h>
++#include <string.h>
++
++#define SERVICE "_nvstream._tcp.local"
++
++static int count;
++static char found[4][64];
++
++static void on_host(const sockaddr_t *addr, void *arg) {
++    (void) arg;
++    TEST_ASSERT_LESS_THAN(4, count);
++    sockaddr_to_string(addr, found[count++], sizeof(found[0]));
++}
++
++void setUp(void) {
++    count = 0;
++    memset(found, 0, sizeof(found));
++}
++
++void tearDown(void) {}
++
++static struct rr_entry a_record(char *name, const char *ip, struct rr_entry *next) {
++    struct rr_entry entry = {.name = name, .type = RR_A, .next = next};
++    inet_pton(AF_INET, ip, &entry.data.A.addr);
++    return entry;
++}
++
++static struct rr_entry srv_record(char *name, char *target, uint16_t port, struct rr_entry *next) {
++    struct rr_entry entry = {.name = name, .type = RR_SRV, .next = next};
++    entry.data.SRV.target = target;
++    entry.data.SRV.port = port;
++    return entry;
++}
++
++// A libmicrodns entrega os registros na ordem inversa do pacote, então o A vem antes dos SRV
++void test_two_servers_same_pc(void) {
++    struct rr_entry first = srv_record("PC._nvstream._tcp.local", "PC.local", 47989, NULL);
++    struct rr_entry second = srv_record("PC (1)._nvstream._tcp.local", "PC.local", 48989, &first);
++    struct rr_entry a = a_record("pc.local", "192.0.2.10", &second);
++    microdns_foreach_host(&a, SERVICE, on_host, NULL);
++    TEST_ASSERT_EQUAL(2, count);
++    TEST_ASSERT_EQUAL_STRING("192.0.2.10:48989", found[0]);
++    TEST_ASSERT_EQUAL_STRING("192.0.2.10:47989", found[1]);
++}
++
++void test_one_server(void) {
++    struct rr_entry a = a_record("PC.local", "192.0.2.10", NULL);
++    struct rr_entry srv = srv_record("PC._nvstream._tcp.local", "PC.local", 47989, &a);
++    microdns_foreach_host(&srv, SERVICE, on_host, NULL);
++    TEST_ASSERT_EQUAL(1, count);
++    TEST_ASSERT_EQUAL_STRING("192.0.2.10:47989", found[0]);
++}
++
++void test_ignores_other_services_and_missing_address(void) {
++    struct rr_entry a = a_record("PC.local", "192.0.2.10", NULL);
++    struct rr_entry other = srv_record("PC._http._tcp.local", "PC.local", 80, &a);
++    struct rr_entry no_address = srv_record("X._nvstream._tcp.local", "X.local", 47989, &other);
++    microdns_foreach_host(&no_address, SERVICE, on_host, NULL);
++    TEST_ASSERT_EQUAL(0, count);
++}
++
++int main() {
++    UNITY_BEGIN();
++    RUN_TEST(test_two_servers_same_pc);
++    RUN_TEST(test_one_server);
++    RUN_TEST(test_ignores_other_services_and_missing_address);
++    return UNITY_END();
++}

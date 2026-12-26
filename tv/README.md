@@ -26,4 +26,6 @@ O pacote sai em `tv/build/dist/`. Precisa de Linux x86_64; o Ubuntu no WSL serve
 
 `0004-abrir-no-ultimo-pc.patch` faz o app abrir já transmitindo o último app do último PC. A opção "Abrir direto no último PC" fica nas configurações do computador e vem ligada.
 
+`0005-dois-servidores-no-mesmo-pc.patch` mostra os dois servidores quando o mesmo PC roda dois Sunshines. O PC anuncia os dois na mesma resposta da rede, e o original só aproveitava um deles.
+
 O ícone e a tela de abertura vêm de `icones/`, feitos por `icones/gerar.py`, para não confundir com o original.
